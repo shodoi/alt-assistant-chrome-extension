@@ -10,6 +10,7 @@ test('Service Worker importScripts 評価シミュレーションテスト', asy
     await t.test('background.js が読み込む全スクリプトが同一グローバルスコープでエラーなく評価できること', () => {
         const rootDir = process.cwd();
         const scriptFiles = [
+            'utils/message-contract.js',
             'utils/validation.js',
             'utils/handshake.js',
             'utils/retry.js',
@@ -64,5 +65,6 @@ test('Service Worker importScripts 評価シミュレーションテスト', asy
         assert.equal(typeof context.buildModelAwareErrorMessage, 'function', 'buildModelAwareErrorMessage が定義されていること');
         assert.equal(typeof context.AltAssistantInputHistory?.createRegenerationPrompt, 'function', 'AltAssistantInputHistory.createRegenerationPrompt が定義されていること');
         assert.equal(typeof context.AltAssistantGenerationFlow?.createGenerationFlow, 'function', 'AltAssistantGenerationFlow.createGenerationFlow が定義されていること');
+        assert.equal(typeof context.AltAssistantMessageContract?.CONTENT_ACTIONS, 'object', 'AltAssistantMessageContract.CONTENT_ACTIONS が定義されていること');
     });
 });

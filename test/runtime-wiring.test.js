@@ -79,6 +79,18 @@ describe('ランタイム配線検査 (handshake.js と content.js の整合性)
         }
     });
 
+    it('message-contract.js の全 CONTENT_ACTIONS が content.js のハンドラ表に登録されていること', () => {
+        const { CONTENT_ACTIONS } = require('../utils/message-contract.js');
+        const contentCode = fs.readFileSync(path.resolve(process.cwd(), 'content.js'), 'utf8');
+
+        for (const [name, action] of Object.entries(CONTENT_ACTIONS)) {
+            assert.ok(
+                contentCode.includes(`[CONTENT_ACTIONS.${name}]`),
+                `content.js が ${name} (${action}) をハンドラ表に登録していること`
+            );
+        }
+    });
+
     it('background.js の importScripts で読み込む全ファイルが存在すること', () => {
         const rootDir = process.cwd();
         const bgCode = fs.readFileSync(path.resolve(rootDir, 'background.js'), 'utf8');

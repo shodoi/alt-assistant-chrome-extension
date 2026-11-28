@@ -4,6 +4,15 @@
  * @fileoverview Service Worker における chrome.commands ショートカット受付・連携ハンドラー
  */
 
+// メッセージ契約の依存解決 (Node.js CommonJS / ブラウザ環境)
+const commandHandlerMessageContract = (typeof globalThis !== 'undefined' && globalThis.AltAssistantMessageContract)
+    ? globalThis.AltAssistantMessageContract
+    : (typeof require === 'function' ? require('./message-contract.js') : null);
+if (!commandHandlerMessageContract) {
+    throw new Error('command-handler.js: AltAssistantMessageContract を解決できませんでした。');
+}
+const COMMAND_HANDLER_CONTENT_ACTIONS = commandHandlerMessageContract.CONTENT_ACTIONS;
+
 /**
  * サポート対象外または安全上操作できない特殊URLのプレフィックス一覧
  */
@@ -90,7 +99,7 @@ async function handleCommandShortcut(command, tab = null, dependencies = {}) {
     let detectionResponse = null;
     try {
         detectionResponse = await sendMessage(targetTab.id, {
-            action: 'detectFocusedImageForShortcut'
+            action: COMMAND_HANDLER_CONTENT_ACTIONS.DETECT_FOCUSED_IMAGE
         });
     } catch (err) {
         console.warn('[Shortcut] フォーカス画像検出メッセージの送信に失敗しました:', err);

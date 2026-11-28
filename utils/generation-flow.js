@@ -59,6 +59,24 @@
     }
 
     /**
+     * メッセージ契約を解決する
+     * @returns {object|null}
+     */
+    function resolveMessageContract() {
+        if (globalScope && globalScope.AltAssistantMessageContract) {
+            return globalScope.AltAssistantMessageContract;
+        }
+        if (typeof require === 'function') {
+            try {
+                return require('./message-contract.js');
+            } catch {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /**
      * 画像生成リクエストを一意に識別する ID を生成する
      * @returns {string}
      */
@@ -148,6 +166,12 @@
             throw new TypeError('createGenerationFlow: AltAssistantInputHistory を解決できませんでした。');
         }
 
+        const messageContract = resolveMessageContract();
+        if (!messageContract || !messageContract.CONTENT_ACTIONS) {
+            throw new TypeError('createGenerationFlow: AltAssistantMessageContract を解決できませんでした。');
+        }
+        const { CONTENT_ACTIONS } = messageContract;
+
         const modelLabel = typeof options.modelLabel === 'string' ? options.modelLabel : '';
         const aiProvider = typeof options.aiProvider === 'string' ? options.aiProvider : 'Gemini';
 
@@ -171,7 +195,7 @@
                 : null;
 
             const payload = {
-                action: 'errorAltTextGeneration',
+                action: CONTENT_ACTIONS.ERROR_ALT_TEXT_GENERATION,
                 imageUrl,
                 errorMessage: resolveUserFacingErrorMessage(error, errorDetails),
                 errorDetails,
@@ -232,7 +256,7 @@
                 // 初回生成時（history が空文字でも再生成は初回扱いにしない）
                 if (!inputHistory.isRegenerationContext(safeContext)) {
                     const instructionResult = await send(tabId, {
-                        action: 'showInstructionDialog',
+                        action: CONTENT_ACTIONS.SHOW_INSTRUCTION_DIALOG,
                         imageUrl: effectiveImageUrl,
                         targetElementId: effectiveTargetElementId,
                         requestId,
@@ -273,7 +297,7 @@
 
                 // 3. UIに生成開始を通知（タブ消失時も未処理の拒否にしない）
                 send(tabId, {
-                    action: 'startAltTextGeneration',
+                    action: CONTENT_ACTIONS.START_ALT_TEXT_GENERATION,
                     imageUrl: effectiveImageUrl,
                     targetElementId: effectiveTargetElementId,
                     requestId,
@@ -290,7 +314,7 @@
                     requestId,
                     onProgress: (progress) => {
                         send(tabId, {
-                            action: 'updateModelStatus',
+                            action: CONTENT_ACTIONS.UPDATE_MODEL_STATUS,
                             imageUrl: effectiveImageUrl,
                             targetElementId: effectiveTargetElementId,
                             requestId,
@@ -303,7 +327,7 @@
                 // 5. 結果の通知
                 if (result && result.success) {
                     const sendResult = await send(tabId, {
-                        action: 'updateAltText',
+                        action: CONTENT_ACTIONS.UPDATE_ALT_TEXT,
                         imageUrl: effectiveImageUrl,
                         altText: result.altText,
                         targetElementId: effectiveTargetElementId,

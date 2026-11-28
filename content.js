@@ -816,41 +816,34 @@
 
     // --- イベントリスナー ---
 
+    /** background → content のメッセージ契約（message-contract.js と共有する単一定義） */
+    const CONTENT_ACTIONS = window.AltAssistantMessageContract.CONTENT_ACTIONS;
+    /** content → background のメッセージ契約 */
+    const BACKGROUND_ACTIONS = window.AltAssistantMessageContract.BACKGROUND_ACTIONS;
+
     // background.js からのメッセージをリッスン
-    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-        const action = message?.action;
-        if (!action) {
-            return false;
-        }
-        // 配送先の制御は background の chrome.tabs.sendMessage({ frameId }) が担う。
-        // content script 側で sender.frameId と比較してはいけない（拡張機能からの
-        // 送信には sender.frameId が無く、iframe 宛てを破棄してしまう）。
+    // 配送先の制御は background の chrome.tabs.sendMessage({ frameId }) が担う。
+    // content script 側で sender.frameId と比較してはいけない（拡張機能からの
+    // 送信には sender.frameId が無く、iframe 宛てを破棄してしまう）。
+    // 同期応答はハンドラの戻り値、非同期応答は Promise の解決値として返す。
+    chrome.runtime.onMessage.addListener(window.AltAssistantMessageRouter.createMessageRouter({
+        handlers: {
+            [CONTENT_ACTIONS.PING]: () => ({ status: 'ok', pong: true }),
 
-        switch (action) {
-            case 'ping':
-                // Service Worker からの疎通確認（ハンドシェイク）に即座に応答
-                sendResponse({ status: 'ok', pong: true });
-                return false;
+            [CONTENT_ACTIONS.DETECT_FOCUSED_IMAGE]: () => handleDetectFocusedImageForShortcut(),
 
-            case 'detectFocusedImageForShortcut': {
-                // キーボードショートカット (chrome.commands) からの画像要素検出要請
-                const result = handleDetectFocusedImageForShortcut();
-                sendResponse(result);
-                return false;
-            }
-
-            case 'showInstructionDialog': {
+            [CONTENT_ACTIONS.SHOW_INSTRUCTION_DIALOG]: (message) => {
                 const binding = correlation.bindRequest({
                     requestId: message.requestId,
                     targetElementId: message.targetElementId,
                     imageUrl: message.imageUrl,
                     lastRightClickedElement: lastRightClickedElement
                 });
-                showInstructionDialog((userChoice) => sendResponse(userChoice), binding);
-                return true; // 非同期でsendResponseを呼び出すため
-            }
+                // ダイアログはコールバック API のまま、ここで Promise に変換する
+                return new Promise((resolve) => showInstructionDialog(resolve, binding));
+            },
 
-            case 'updateModelStatus': {
+            [CONTENT_ACTIONS.UPDATE_MODEL_STATUS]: (message) => {
                 const imageElementForStatus = correlation.resolveTarget({
                     requestId: message.requestId,
                     targetElementId: message.targetElementId,
@@ -874,11 +867,10 @@
                     }
                 }
                 announceStatus(message.statusText || '画像を解析中…');
-                sendResponse({ success: true });
-                break;
-            }
+                return { success: true };
+            },
 
-            case 'startAltTextGeneration': {
+            [CONTENT_ACTIONS.START_ALT_TEXT_GENERATION]: (message) => {
                 // 新たに生成を開始するリクエストは、過去に閉じたチャットの破棄予約を解除する
                 const gateKey = message.requestId || message.imageUrl;
                 resultGate.clear(gateKey);
@@ -901,22 +893,17 @@
                     }
                 }
                 announceStatus('Altテキストを生成中…');
-                sendResponse({ success: true });
-                break;
-            }
+                return { success: true };
+            },
 
-            case 'updateAltText':
+            [CONTENT_ACTIONS.UPDATE_ALT_TEXT]: (message) => {
                 handleUpdateAltText(message);
-                // 送信側（callback 形式）のメッセージポートを正常に閉じる
-                sendResponse({ success: true });
-                break;
+                return { success: true };
+            },
 
-            case 'extractImageFromDom':
-                // Service Worker からの DOM 経由画像抽出要請 (SVGラスタライズおよびCORSフォールバック)
-                handleExtractImageFromDom(message, sendResponse);
-                return true; // 非同期でsendResponseを呼び出すため
+            [CONTENT_ACTIONS.EXTRACT_IMAGE_FROM_DOM]: (message) => handleExtractImageFromDom(message),
 
-            case 'errorAltTextGeneration': {
+            [CONTENT_ACTIONS.ERROR_ALT_TEXT_GENERATION]: (message) => {
                 // 画像要素が見つからない場合も handleError 内でグローバルトーストへフォールバックする
                 const errorTarget = correlation.resolveTarget({
                     requestId: message.requestId,
@@ -925,13 +912,10 @@
                     fallbackElement: lastRightClickedElement
                 });
                 handleError(errorTarget, message);
-                sendResponse({ success: true });
-                break;
+                return { success: true };
             }
         }
-
-        return false;
-    });
+    }).route);
 
     // 右クリックされた要素を追跡（mousedown と contextmenu の双方で捕捉）
     const recordRightClickTarget = (event) => {
@@ -1896,7 +1880,7 @@
             beginChatGeneration(dialog);
 
             sendToBackgroundSafely({
-                action: 'regenerate_with_context',
+                action: BACKGROUND_ACTIONS.REGENERATE_WITH_CONTEXT,
                 imageUrl: displayedUrl,
                 targetElementId: resolvedTargetId,
                 requestId: requestId,
@@ -2443,7 +2427,7 @@
         optionsBtn.textContent = '設定を開く';
         optionsBtn.onclick = () => {
             closeDialogElement(dialog);
-            sendToBackgroundSafely({ action: 'open_options_page' });
+            sendToBackgroundSafely({ action: BACKGROUND_ACTIONS.OPEN_OPTIONS_PAGE });
         };
         btnContainer.appendChild(optionsBtn);
 
@@ -2568,9 +2552,9 @@
     /**
      * Service Worker からの DOM 経由画像抽出要請 (SVGラスタライズおよびCORSフォールバック) を処理する
      * @param {object} message
-     * @param {Function} sendResponse
+     * @returns {Promise<object>} 抽出結果（router が sendResponse へ渡す）
      */
-    async function handleExtractImageFromDom(message, sendResponse) {
+    async function handleExtractImageFromDom(message) {
         try {
             let targetElement = correlation.resolveTarget({
                 requestId: message.requestId,
@@ -2585,15 +2569,13 @@
             }
 
             if (!targetElement) {
-                sendResponse({ success: false, error: 'ページ内で画像要素が見つかりませんでした。' });
-                return;
+                return { success: false, error: 'ページ内で画像要素が見つかりませんでした。' };
             }
 
             // インライン抽出
-            const result = await extractImageFromDomElementInternal(targetElement);
-            sendResponse(result);
+            return await extractImageFromDomElementInternal(targetElement);
         } catch (err) {
-            sendResponse({ success: false, error: `DOM画像抽出処理で例外が発生しました: ${err.message}` });
+            return { success: false, error: `DOM画像抽出処理で例外が発生しました: ${err.message}` };
         }
     }
 

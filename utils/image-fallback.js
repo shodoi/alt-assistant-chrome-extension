@@ -4,6 +4,15 @@
  * @fileoverview Service Worker と Content Script 間の画像取得・SVGラスタライズ・CORSフォールバック連携
  */
 
+// メッセージ契約の依存解決 (Node.js CommonJS / ブラウザ環境)
+const imageFallbackMessageContract = (typeof globalThis !== 'undefined' && globalThis.AltAssistantMessageContract)
+    ? globalThis.AltAssistantMessageContract
+    : (typeof require === 'function' ? require('./message-contract.js') : null);
+if (!imageFallbackMessageContract) {
+    throw new Error('image-fallback.js: AltAssistantMessageContract を解決できませんでした。');
+}
+const IMAGE_FALLBACK_CONTENT_ACTIONS = imageFallbackMessageContract.CONTENT_ACTIONS;
+
 // image-extractor ユーティリティの依存解決 (Node.js CommonJS / ブラウザ環境)
 let imageExtractorModule;
 if (typeof require !== 'undefined') {
@@ -466,7 +475,7 @@ async function prepareOptimizedImageWithFallback(imageUrl, options = {}) {
 async function requestDomImageExtraction(sendMessageFn, tabId, frameId, imageUrl, targetElementId) {
     try {
         const response = await sendMessageFn(tabId, {
-            action: 'extractImageFromDom',
+            action: IMAGE_FALLBACK_CONTENT_ACTIONS.EXTRACT_IMAGE_FROM_DOM,
             imageUrl,
             targetElementId,
             frameId

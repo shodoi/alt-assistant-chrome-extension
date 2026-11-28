@@ -5,11 +5,22 @@
  * 動的遷移直後や未ロード時でも確実に通信を確立する。
  */
 
+// メッセージ契約の依存解決 (Node.js CommonJS / ブラウザ環境)
+const handshakeMessageContract = (typeof globalThis !== 'undefined' && globalThis.AltAssistantMessageContract)
+    ? globalThis.AltAssistantMessageContract
+    : (typeof require === 'function' ? require('./message-contract.js') : null);
+if (!handshakeMessageContract) {
+    throw new Error('handshake.js: AltAssistantMessageContract を解決できませんでした。');
+}
+const HANDSHAKE_CONTENT_ACTIONS = handshakeMessageContract.CONTENT_ACTIONS;
+
 /**
  * Content Script 実行に必要な注入ファイル一覧（依存モジュール → 本体の順）
  * 注入順序と一覧の単一情報源。テストもこの定数を参照する。
  */
 const CONTENT_SCRIPT_FILES = Object.freeze([
+    'utils/message-contract.js',
+    'utils/message-router.js',
     'utils/dialog-lifecycle.js',
     'utils/image-correlation.js',
     'utils/input-history.js',
@@ -42,7 +53,7 @@ async function pingTab(tabId, frameId, sendMessage, timeoutMs = 200) {
         });
 
         const sendOptions = typeof frameId === 'number' && frameId > 0 ? { frameId } : {};
-        const sendPromise = sendMessage(tabId, { action: 'ping' }, sendOptions);
+        const sendPromise = sendMessage(tabId, { action: HANDSHAKE_CONTENT_ACTIONS.PING }, sendOptions);
 
         const response = await Promise.race([sendPromise, timeoutPromise]);
         return !!(response && response.pong === true);

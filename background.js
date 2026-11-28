@@ -1,7 +1,11 @@
 // background.js
 
 // ユーティリティスクリプトの同期読み込み (Service Worker)
-importScripts('utils/validation.js', 'utils/handshake.js', 'utils/retry.js', 'utils/gemini-client.js', 'utils/image-extractor.js', 'utils/image-fallback.js', 'utils/command-handler.js', 'utils/generation-state.js', 'utils/input-history.js', 'utils/generation-flow.js');
+importScripts('utils/message-contract.js', 'utils/validation.js', 'utils/handshake.js', 'utils/retry.js', 'utils/gemini-client.js', 'utils/image-extractor.js', 'utils/image-fallback.js', 'utils/command-handler.js', 'utils/generation-state.js', 'utils/input-history.js', 'utils/generation-flow.js');
+
+// --- メッセージ契約 ---
+/** Content Script → Service Worker のアクション名 */
+const { BACKGROUND_ACTIONS } = AltAssistantMessageContract;
 
 // --- 定数定義 (Constants) ---
 /** 使用するGeminiモデルID（高速かつ高性能な最新モデル） */
@@ -291,11 +295,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const senderFrameId = typeof sender?.frameId === 'number' ? sender.frameId : 0;
 
     switch (action) {
-        case "open_options_page":
+        case BACKGROUND_ACTIONS.OPEN_OPTIONS_PAGE:
             chrome.runtime.openOptionsPage();
             sendResponse({ accepted: true });
             break;
-        case "start_over":
+        case BACKGROUND_ACTIONS.START_OVER:
             if (senderTabId === null) {
                 sendResponse({ accepted: false });
                 break;
@@ -310,7 +314,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 { requestId: message.requestId }
             );
             break;
-        case "regenerate_with_context":
+        case BACKGROUND_ACTIONS.REGENERATE_WITH_CONTEXT:
             if (senderTabId === null) {
                 sendResponse({ accepted: false });
                 break;
