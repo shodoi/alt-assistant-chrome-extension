@@ -25,6 +25,9 @@
 ### Gemini Client
 Gemini API へのリクエスト構築・タイムアウト・リトライ・応答正規化を担うモジュール。Alt テキスト生成と API キー検証の 2 つの入口を持ち、fetch とリトライユーティリティは呼び出し側から注入される。
 
+### Generation Flow
+Generation Process の順序規則（疎通 → Instruction → 生成開始通知 → 生成 → 結果/エラー通知）と、各段階で Content Script へ送るメッセージの形を所有するモジュール。Content Script の疎通・送信・生成・エラー分類はポートとして注入され、chrome API には触れない。
+
 ### Offscreen Canvas
 Service Worker環境で利用可能なオフスクリーン描画API。DOM要素なしで画像のリサイズ・圧縮を行う。
 

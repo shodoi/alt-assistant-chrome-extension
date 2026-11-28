@@ -1,7 +1,7 @@
 // background.js
 
 // ユーティリティスクリプトの同期読み込み (Service Worker)
-importScripts('utils/validation.js', 'utils/handshake.js', 'utils/retry.js', 'utils/gemini-client.js', 'utils/image-extractor.js', 'utils/image-fallback.js', 'utils/command-handler.js', 'utils/generation-state.js', 'utils/input-history.js');
+importScripts('utils/validation.js', 'utils/handshake.js', 'utils/retry.js', 'utils/gemini-client.js', 'utils/image-extractor.js', 'utils/image-fallback.js', 'utils/command-handler.js', 'utils/generation-state.js', 'utils/input-history.js', 'utils/generation-flow.js');
 
 // --- 定数定義 (Constants) ---
 /** 使用するGeminiモデルID（高速かつ高性能な最新モデル） */
@@ -19,9 +19,6 @@ const MAX_UNCOMPRESSED_IMAGE_SIZE = 1024 * 1024;
 /** リサイズ画像の JPEG 圧縮品質（85%） */
 const JPEG_COMPRESSION_QUALITY = 0.85;
 
-/** エラー詳細が欠落している場合に使う、生成失敗の既定案内文 */
-const DEFAULT_GENERATION_ERROR_MESSAGE = 'Altテキストの生成に失敗しました。';
-
 /** 同一画像の Regeneration で画像取得・再圧縮を再利用するための境界付きキャッシュ */
 const preparedImageCache = typeof createPreparedImageCache === 'function'
     ? createPreparedImageCache({ maxEntries: 20 })
@@ -33,6 +30,19 @@ const geminiClient = AltAssistantGeminiClient.createGeminiClient({
         const { geminiApiKey } = await chrome.storage.local.get('geminiApiKey');
         return geminiApiKey;
     }
+});
+
+/**
+ * 生成フローの順序規則を 1 箇所に集約するモジュール。
+ * chrome API・画像取得・Gemini 呼び出しはアダプタとしてここから注入する。
+ */
+const generationFlow = AltAssistantGenerationFlow.createGenerationFlow({
+    ensureReady: (tabId, frameId) => ensureContentScriptReady(tabId, frameId),
+    send: (tabId, message, frameId) => sendTabMessage(tabId, message, { frameId }),
+    generate: (request) => generateAltText(request),
+    classify: (error) => (typeof classifyApiError === 'function' ? classifyApiError(error) : null),
+    modelLabel: GEMINI_MODEL_LABEL,
+    aiProvider: 'Gemini'
 });
 
 /**
@@ -86,25 +96,6 @@ function getSenderTabId(sender) {
 }
 
 /**
- * エラー詳細の欠落に耐えながら、UI へ渡す非空のエラー案内文を解決する
- * @param {any} error - 捕捉した例外（Error・文字列・null 等）
- * @param {object|null} [classified] - 分類済みエラー情報
- * @returns {string}
- */
-function resolveUserFacingErrorMessage(error, classified = null) {
-    if (classified && typeof classified.userMessage === 'string' && classified.userMessage.trim()) {
-        return classified.userMessage;
-    }
-    if (error && typeof error.message === 'string' && error.message.trim()) {
-        return error.message;
-    }
-    if (typeof error === 'string' && error.trim()) {
-        return error;
-    }
-    return DEFAULT_GENERATION_ERROR_MESSAGE;
-}
-
-/**
  * テストまたは実行時設定からタイムアウトとリトライの上書き設定を取得する
  * @returns {{ timeouts: object, retryOverrides: object }}
  */
@@ -116,158 +107,24 @@ function resolveNetworkConfig() {
 }
 
 /**
- * 画像生成リクエストを一意に識別する ID を生成する
- * @returns {string}
- */
-function createRequestId() {
-    return `gemini-req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-/**
- * ユーザー指示を検証し、前後の空白を除去した値を返す
- * 空または空白のみの場合は、UI でそのまま案内できる分類済みエラーを投げる
- *
- * @param {string} rawInstruction - 検証対象の指示（初回 Instruction / 再生成の追加指示）
- * @returns {string} 前後の空白を除去した指示
- * @throws {Error} 空または空白のみの場合（classified 付き）
- */
-function requireInstruction(rawInstruction) {
-    const validation = AltAssistantInputHistory.validateInstruction(rawInstruction);
-    if (validation.valid) return validation.value;
-
-    const invalidInstructionError = new Error(validation.error);
-    invalidInstructionError.classified = {
-        type: 'CLIENT_ERROR',
-        userMessage: validation.error,
-        retryable: false
-    };
-    throw invalidInstructionError;
-}
-
-/**
  * Altテキスト生成の全プロセスを開始するメイン関数。
+ * 順序規則は Generation Flow が所有し、ここでは chrome アダプタを配線するだけに留める。
+ *
  * @param {string} imageUrl - 対象の画像URL
  * @param {number} tabId - タブのID
  * @param {number} frameId - フレームのID
  * @param {string} targetElementId - 対象要素のID
  * @param {object} [context={}] - 再生成時の文脈情報
+ * @returns {Promise<void>}
  */
-async function startGenerationProcess(imageUrl, tabId, frameId, targetElementId, context = {}) {
-    const requestId = context.requestId || createRequestId();
-    let effectiveImageUrl = imageUrl;
-    let effectiveTargetElementId = targetElementId || null;
-
-    try {
-        // 1. 画像URLの安全性・プロトコルバリデーション（javascript:, file: 等の危険/非想定プロトコル遮断。blob: はDOM抽出フォールバックで処理）
-        const urlValidation = validateImageUrl(effectiveImageUrl);
-        if (!urlValidation.valid) {
-            // エラー表示をWebページUIに届けるため、可能であればContent Scriptの疎通を試みる
-            try {
-                await ensureContentScriptReady(tabId, frameId);
-            } catch {
-                // 保護されたページ等で注入できない場合は無視して例外を投げる
-            }
-            throw new Error(urlValidation.error || "無効な画像URLです。");
-        }
-
-        // 2. コンテンツスクリプトの疎通確認（PINGハンドシェイク & 未ロード時のみオンデマンド動的注入）
-        await ensureContentScriptReady(tabId, frameId);
-
-        let userChoice;
-        let finalPrompt;
-
-        // 初回生成時（history が空文字でも再生成は初回扱いにしない）
-        if (!AltAssistantInputHistory.isRegenerationContext(context)) {
-            userChoice = await chrome.tabs.sendMessage(tabId, {
-                action: "showInstructionDialog",
-                imageUrl: effectiveImageUrl,
-                targetElementId: effectiveTargetElementId,
-                requestId: requestId,
-                frameId: frameId
-            }, { frameId: frameId });
-            if (userChoice) {
-                finalPrompt = AltAssistantInputHistory.createInitialPrompt(requireInstruction(userChoice.prompt));
-                if (userChoice.resolvedImageUrl && validateImageUrl(userChoice.resolvedImageUrl).valid) {
-                    effectiveImageUrl = userChoice.resolvedImageUrl;
-                }
-                if (userChoice.targetElementId) {
-                    effectiveTargetElementId = userChoice.targetElementId;
-                }
-            }
-        } else {
-            // 再生成時 (文脈あり)
-            finalPrompt = AltAssistantInputHistory.createRegenerationPrompt({
-                ...context,
-                additionalInstruction: requireInstruction(context.additionalInstruction)
-            });
-            userChoice = {
-                prompt: finalPrompt,
-                isRegeneration: true
-            };
-        }
-
-        if (userChoice && finalPrompt) {
-            // UIに生成開始を通知（タブ消失時も未処理の拒否にしない）
-            sendTabMessage(tabId, {
-                action: "startAltTextGeneration",
-                imageUrl: effectiveImageUrl,
-                targetElementId: effectiveTargetElementId,
-                requestId: requestId,
-                frameId
-            }, { frameId });
-
-            const result = await generateAltText(effectiveImageUrl, finalPrompt, tabId, frameId, effectiveTargetElementId, requestId);
-            
-            if (result.success) {
-                sendTabMessage(tabId, {
-                    action: "updateAltText",
-                    imageUrl: effectiveImageUrl,
-                    altText: result.altText,
-                    targetElementId: effectiveTargetElementId,
-                    requestId: requestId,
-                    frameId,
-                    model: GEMINI_MODEL_ID,
-                    modelLabel: GEMINI_MODEL_LABEL,
-                    aiProvider: 'Gemini'
-                }, { frameId }).then((sendResult) => {
-                    if (!sendResult.ok) {
-                        console.warn('メッセージ送信エラー（タブが閉じられた可能性があります）:', sendResult.error?.message);
-                    }
-                });
-            } else {
-                const failureError = new Error(result.errorMessage || "生成に失敗しました。");
-                if (result.errorDetails) failureError.classified = result.errorDetails;
-                throw failureError;
-            }
-        }
-    } catch (error) {
-        const classified = error?.classified || (typeof classifyApiError === 'function' ? classifyApiError(error) : null);
-        if (classified && classified.type !== 'UNKNOWN') {
-            console.warn("生成プロセスを中断しました:", classified.type, error?.message);
-        } else {
-            console.error("生成プロセスでエラーが発生しました:", error);
-        }
-        // エラー詳細に使用モデル名を含め、どのUI（ダイアログ・ステータス・読み上げ）でも一貫して表示できるようにする
-        const errorDetails = classified
-            ? { ...classified, modelLabel: GEMINI_MODEL_LABEL, aiProvider: 'Gemini' }
-            : null;
-        sendTabMessage(tabId, {
-            action: "errorAltTextGeneration",
-            imageUrl: effectiveImageUrl,
-            errorMessage: resolveUserFacingErrorMessage(error, errorDetails),
-            errorDetails,
-            errorType: errorDetails?.type || 'UNKNOWN',
-            targetElementId: effectiveTargetElementId,
-            requestId: requestId,
-            frameId,
-            aiProvider: 'Gemini',
-            modelLabel: GEMINI_MODEL_LABEL
-        }, { frameId }).then((sendResult) => {
-            if (!sendResult.ok) {
-                console.warn('エラーメッセージ送信失敗（タブが閉じられた可能性があります）:', sendResult.error?.message);
-            }
-        });
-    }
+function startGenerationProcess(imageUrl, tabId, frameId, targetElementId, context = {}) {
+    return generationFlow.startGeneration({
+        imageUrl,
+        tabId,
+        frameId,
+        targetElementId,
+        context
+    });
 }
 
 /**
@@ -285,28 +142,34 @@ function runGenerationProcess(...args) {
  * 単一モデル（Gemini 4 Hydrogen）を用いてAltテキストを生成する
  * 
  * 指数バックオフ＋ジッターによる 429 レート制限の自動再試行を行い、
- * ユーザー向けにリアルタイムの進捗通知を送信する。
+ * 進捗は onProgress コールバックで呼び出し元（Generation Flow）へ渡す。
+ * chrome への送信は行わない（Generation Flow の send ポートが担う）。
  *
- * @param {string} imageUrl - 対象画像URL
- * @param {string} promptText - 指示プロンプト
- * @param {number} tabId - タブID
- * @param {number} frameId - フレームID
- * @param {string} [targetElementId] - 対象要素ID
- * @returns {Promise<{ success: boolean, altText?: string, errorMessage?: string, errorDetails?: object, errorType?: string }>}
+ * @param {object} request - 生成リクエスト
+ * @param {string} request.imageUrl - 対象画像URL
+ * @param {string} request.promptText - 指示プロンプト
+ * @param {number} request.tabId - タブID
+ * @param {number} request.frameId - フレームID
+ * @param {string|null} [request.targetElementId] - 対象要素ID
+ * @param {string|null} [request.requestId] - リクエスト相関ID
+ * @param {Function} [request.onProgress] - 進捗通知 (progress) => void
+ * @returns {Promise<{ success: boolean, altText?: string, error?: any }>}
  */
-async function generateAltText(imageUrl, promptText, tabId, frameId, targetElementId = null, requestId = null) {
+async function generateAltText({
+    imageUrl,
+    promptText,
+    tabId,
+    frameId,
+    targetElementId = null,
+    requestId = null,
+    onProgress = () => {}
+}) {
     try {
         // 画像を一度だけ取得・最適化（SVGラスタライズ・CORSフォールバック・Regenerationキャッシュ再利用対応）
         const preparedImage = await prepareOptimizedImage(imageUrl, tabId, frameId, targetElementId, requestId);
 
         // UIに「Gemini 4 Hydrogen で生成中...」と通知
-        sendTabMessage(tabId, {
-            action: "updateModelStatus",
-            imageUrl,
-            targetElementId,
-            requestId,
-            statusText: `${GEMINI_MODEL_LABEL} で生成中...`
-        }, { frameId });
+        onProgress({ statusText: `${GEMINI_MODEL_LABEL} で生成中...` });
 
         console.log(`Generating alt text with ${GEMINI_MODEL_ID}...`);
         const { timeouts: timeoutOverrides, retryOverrides } = resolveNetworkConfig();
@@ -331,30 +194,19 @@ async function generateAltText(imageUrl, promptText, tabId, frameId, targetEleme
                 } else if (classifiedRetry?.type === 'SERVER_ERROR' || classifiedRetry?.type === 'NETWORK_ERROR') {
                     retryStatusText = `通信エラーのため再試行中 (${attempt}/${maxRetries})...`;
                 }
-                sendTabMessage(tabId, {
-                    action: "updateModelStatus",
-                    imageUrl,
-                    targetElementId,
-                    requestId,
-                    statusText: retryStatusText,
-                    isRetry: true,
-                    attempt
-                }, { frameId });
+                onProgress({ statusText: retryStatusText, isRetry: true, attempt });
             }
         });
-        
+
         return {
             success: true,
             altText: altText
         };
     } catch (error) {
         console.warn(`Altテキスト生成エラー (${GEMINI_MODEL_ID}):`, error);
-        const classified = error?.classified || (typeof classifyApiError === 'function' ? classifyApiError(error) : null);
         return {
             success: false,
-            errorMessage: resolveUserFacingErrorMessage(error, classified),
-            errorDetails: classified,
-            errorType: classified?.type || 'UNKNOWN'
+            error
         };
     }
 }

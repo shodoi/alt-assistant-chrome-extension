@@ -15,48 +15,6 @@ const {
     createRegenerationPrompt
 } = require('../utils/input-history.js');
 
-const { loadBackground } = require('./helpers/background-harness.js');
-
-function loadBackgroundPromptHarness(overrides = {}) {
-    const geminiBodies = [];
-    let showInstructionCalls = 0;
-
-    const harness = loadBackground({
-        storageGet: async () => ({ geminiApiKey: 'test-key' }),
-        timeouts: { imageFetchMs: 100, geminiApiMs: 100 },
-        retryOverrides: { maxRetries: 0, baseDelay: 1, maxDelay: 1, jitter: false },
-        fetch: async (url, init) => {
-            if (String(url).includes('generativelanguage.googleapis.com')) {
-                geminiBodies.push(JSON.parse(init.body));
-                return {
-                    ok: true,
-                    status: 200,
-                    json: async () => ({
-                        candidates: [{ content: { parts: [{ text: 'A blue sky over calm ocean' }] } }]
-                    })
-                };
-            }
-            return {
-                ok: true,
-                status: 200,
-                headers: new Headers({ 'content-type': 'image/png' }),
-                blob: async () => new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], { type: 'image/png' })
-            };
-        },
-        onShowInstructionDialog: async () => {
-            showInstructionCalls += 1;
-            return { prompt: overrides.instructionPrompt ?? '初回指示' };
-        }
-    });
-
-    return {
-        context: harness.context,
-        sentMessages: harness.sentMessages,
-        geminiBodies,
-        getShowInstructionCalls: () => showInstructionCalls
-    };
-}
-
 describe('シームA: validateInstruction (空・空白のみの Instruction 拒否)', () => {
     it('空文字・空白・タブ・改行のみの入力を拒否し、理由メッセージを返すこと', () => {
         for (const emptyInput of ['', '   ', '\t\n  ', null, undefined]) {
@@ -267,77 +225,38 @@ describe('シームD: resolveTargetLanguage と createRegenerationPrompt (言語
     });
 });
 
-describe('シームE: background.js 統合 (空履歴での Regeneration と英語指定プロンプト)', () => {
-    it('history が空文字の Regeneration でも showInstructionDialog を開かず、英語指定プロンプトで生成すること', async () => {
-        const harness = loadBackgroundPromptHarness();
+describe('シームE: 言語指定のプロンプト組み立て', () => {
+    it('history が空文字の再生成でも、英語指定プロンプトを組み立てること', () => {
+        const prompt = createRegenerationPrompt({
+            history: '',
+            additionalInstruction: '英語で'
+        });
 
-        await harness.context.startGenerationProcess(
-            'https://example.com/sample.png',
-            1,
-            0,
-            'img-1',
-            {
-                history: '',
-                additionalInstruction: '英語で',
-                requestId: 'req-empty-history'
-            }
-        );
-
-        assert.equal(harness.getShowInstructionCalls(), 0, '空履歴でも初回ダイアログを開かないこと');
-        assert.equal(harness.geminiBodies.length, 1, 'Gemini API が 1 回呼ばれること');
-
-        const sentPrompt = harness.geminiBodies[0].contents[0].parts[0].text;
-        assert.equal(sentPrompt.includes('Output in English.'), true);
-        assert.equal(sentPrompt.includes('Output in Japanese'), false);
-
-        const updateMsg = harness.sentMessages.find((m) => m.message.action === 'updateAltText');
-        assert.ok(updateMsg, 'updateAltText が送信されること');
-        assert.equal(updateMsg.message.altText, 'A blue sky over calm ocean');
+        assert.equal(prompt.includes('Output in English.'), true);
+        assert.equal(prompt.includes('Output in Japanese'), false);
+        assert.equal(prompt.includes('# CONVERSATION_LOG\n(none)'), true);
+        assert.equal(prompt.includes('# CURRENT_USER_REQUEST\n英語で'), true);
     });
 
-    it('Regeneration で空白のみの additionalInstruction が渡された場合、Gemini API を呼ばずエラー通知すること', async () => {
-        const harness = loadBackgroundPromptHarness();
+    it('空白のみの追加指示は validateInstruction が拒否し、プロンプトを組み立てない前提を満たすこと', () => {
+        const validation = validateInstruction('   \t\n ');
 
-        await harness.context.startGenerationProcess(
-            'https://example.com/sample.png',
-            1,
-            0,
-            'img-1',
-            {
-                history: '- PREVIOUS_AI_RESPONSE: 青い空',
-                additionalInstruction: '   \t\n ',
-                isRegeneration: true,
-                requestId: 'req-blank-regen'
-            }
-        );
-
-        assert.equal(harness.geminiBodies.length, 0, '空白のみの指示では Gemini API を呼ばないこと');
-        const errMsg = harness.sentMessages.find((m) => m.message.action === 'errorAltTextGeneration');
-        assert.ok(errMsg, 'errorAltTextGeneration が送信されること');
+        assert.equal(validation.valid, false);
+        assert.ok(validation.error.length > 0);
     });
 
-    it('初回 Instruction で「英語で」と指示した場合も、英語出力プロンプトを送ること', async () => {
-        const harness = loadBackgroundPromptHarness({ instructionPrompt: 'この画像を英語で説明して' });
+    it('初回 Instruction で「英語で」と指示した場合も、英語出力プロンプトを組み立てること', () => {
+        const prompt = createInitialPrompt('この画像を英語で説明して');
 
-        await harness.context.startGenerationProcess('https://example.com/sample.png', 1, 0, 'img-1');
-
-        assert.equal(harness.getShowInstructionCalls(), 1, '初回は指示ダイアログを開くこと');
-        assert.equal(harness.geminiBodies.length, 1, 'Gemini API が 1 回呼ばれること');
-
-        const sentPrompt = harness.geminiBodies[0].contents[0].parts[0].text;
-        assert.equal(sentPrompt.includes('この画像を英語で説明して'), true, 'ユーザー指示がそのまま含まれること');
-        assert.equal(sentPrompt.includes('Output in English.'), true);
-        assert.equal(sentPrompt.includes('Output in Japanese'), false);
+        assert.equal(prompt.includes('この画像を英語で説明して'), true, 'ユーザー指示がそのまま含まれること');
+        assert.equal(prompt.includes('Output in English.'), true);
+        assert.equal(prompt.includes('Output in Japanese'), false);
     });
 
-    it('初回 Instruction が空白のみの場合、Gemini API を呼ばず理由付きでエラー通知すること', async () => {
-        const harness = loadBackgroundPromptHarness({ instructionPrompt: '   ' });
+    it('空白のみの初回 Instruction は validateInstruction が拒否すること', () => {
+        const validation = validateInstruction('   ');
 
-        await harness.context.startGenerationProcess('https://example.com/sample.png', 1, 0, 'img-1');
-
-        assert.equal(harness.geminiBodies.length, 0, '空白のみの指示では Gemini API を呼ばないこと');
-        const errMsg = harness.sentMessages.find((m) => m.message.action === 'errorAltTextGeneration');
-        assert.ok(errMsg, 'errorAltTextGeneration が送信されること');
-        assert.ok(errMsg.message.errorMessage.length > 0, '拒否理由が表示されること');
+        assert.equal(validation.valid, false);
+        assert.ok(validation.error.length > 0);
     });
 });

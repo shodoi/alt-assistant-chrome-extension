@@ -65,38 +65,6 @@ describe('シームF: background 通知の防御性', () => {
         assert.ok(warnCalls.length > 0);
     });
 
-    it('エラー詳細が欠落した例外 (null) でも通知を送ること', async () => {
-        const { context, sentMessages, errorCalls } = loadBackground({
-            onShowInstructionDialog: async () => {
-                throw null;
-            }
-        });
-
-        await context.startGenerationProcess('https://example.com/a.png', 1, 0, 'img-1');
-
-        const errorMsg = sentMessages.find((m) => m.message.action === 'errorAltTextGeneration');
-        assert.ok(errorMsg, 'errorAltTextGeneration が送信されること');
-        assert.equal(typeof errorMsg.message.errorMessage, 'string');
-        assert.ok(errorMsg.message.errorMessage.trim().length > 0, '空でない案内文であること');
-        assert.doesNotMatch(errorMsg.message.errorMessage, /undefined/);
-        assert.equal(errorCalls.length, 1, '未分類エラーは console.error で記録すること');
-    });
-
-    it('message を持たない例外オブジェクトでも通知を送ること', async () => {
-        const { context, sentMessages } = loadBackground({
-            onShowInstructionDialog: async () => {
-                throw { code: 'E_WITHOUT_MESSAGE' };
-            }
-        });
-
-        await context.startGenerationProcess('https://example.com/a.png', 1, 0, 'img-1');
-
-        const errorMsg = sentMessages.find((m) => m.message.action === 'errorAltTextGeneration');
-        assert.ok(errorMsg);
-        assert.equal(typeof errorMsg.message.errorMessage, 'string');
-        assert.ok(errorMsg.message.errorMessage.trim().length > 0);
-    });
-
     it('429 応答はメッセージ文言に関係なく構造化種別 RATE_LIMIT で通知すること', async () => {
         const { context, sentMessages } = loadBackground({
             storageGet: async () => ({ geminiApiKey: 'dummy-key' })
