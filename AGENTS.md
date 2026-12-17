@@ -32,3 +32,17 @@ Load the unpacked extension with Edge 157+ and run the smoke harness. See `BROWS
 - Dialogs: `showInstructionDialog, showAltTextDialog, addMessageToChat` (close via `closeDialogElement` / dialog stack)
 - Errors: `showRateLimitDialog`, `showApiKeyErrorDialog`, `showNetworkErrorDialog`, `showGeneralErrorDialog`
 - Images / status: `handleExtractImageFromDom`, `findImageElement`, `showStatus`
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues (`shodoi/alt-assistant-chrome-extension`, via `gh` CLI). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five canonical labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context (`GLOSSARY.md` at repo root + `docs/adr/`). See `docs/agents/domain.md`.
