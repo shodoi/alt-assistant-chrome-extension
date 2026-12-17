@@ -85,6 +85,7 @@
 
             /* シャドウ (Elevation) */
             --gemini-shadow: 0 12px 32px color-mix(in oklch, var(--gemini-fg) 12%, transparent);
+            --gemini-shadow-dragging: 0 20px 44px color-mix(in oklch, var(--gemini-fg) 22%, transparent);
             --gemini-shadow-sm: 0 2px 8px color-mix(in oklch, var(--gemini-fg) 8%, transparent);
 
             /* トランジション & イージング */
@@ -184,11 +185,63 @@
             display: flex;
             align-items: center;
             justify-content: space-between;
+            gap: 0.5rem;
             padding-block: 0.875rem;
-            padding-inline: 1.25rem;
+            padding-inline: 1rem 1.25rem;
             border-block-end: 1px solid var(--gemini-border-subtle);
             background-color: var(--gemini-surface-raised);
             flex-shrink: 0;
+            cursor: grab;
+            touch-action: none;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+
+        .gemini-dialog-header-main {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            min-inline-size: 0;
+        }
+
+        .gemini-dialog.is-dragging {
+            transition: none;
+            box-shadow: var(--gemini-shadow-dragging);
+        }
+
+        .gemini-dialog.is-dragging .gemini-dialog-header,
+        .gemini-dialog.is-dragging .gemini-drag-handle {
+            cursor: grabbing;
+        }
+
+        .gemini-drag-handle {
+            position: relative;
+            background: transparent;
+            border: none;
+            padding: 0;
+            inline-size: 28px;
+            block-size: 28px;
+            border-radius: var(--gemini-radius-control);
+            cursor: grab;
+            touch-action: none;
+            color: var(--gemini-fg-muted);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+
+        .gemini-drag-handle::after {
+            content: "";
+            position: absolute;
+            inset: min(0px, (100% - 44px) / 2);
+        }
+
+        @media (hover: hover) and (pointer: fine) {
+            .gemini-drag-handle:hover {
+                color: var(--gemini-fg);
+                background-color: var(--gemini-surface-sunken);
+            }
         }
 
         .gemini-dialog-title {
@@ -1167,6 +1220,17 @@
         : null;
 
     /**
+     * dialog-drag モジュール（Content Script より先に注入される）
+     * 生成結果ダイアログのドラッグ移動・四隅循環・キーボード移動・位置記憶を担う
+     */
+    const dialogDrag = (typeof window !== 'undefined' && window.AltAssistantDialogDrag)
+        ? window.AltAssistantDialogDrag
+        : null;
+
+    /** 同一ページ内（リロード前）で共有する生成結果ダイアログの希望座標ストア */
+    const chatDialogPositionStore = dialogDrag ? dialogDrag.createPositionStore() : null;
+
+    /**
      * フォールバック: 非同期応答を一度だけ解決する
      * @returns {object}
      */
@@ -1397,6 +1461,17 @@
     }
 
     /**
+     * ダイアログのドラッグ制御リスナー・ResizeObserver を後始末する
+     * @param {HTMLElement|null} dialog
+     */
+    function cleanupDialogDrag(dialog) {
+        if (dialog && typeof dialog._dragCleanup === 'function') {
+            dialog._dragCleanup();
+            dialog._dragCleanup = null;
+        }
+    }
+
+    /**
      * ダイアログを閉じる（キーボードリスナー・フォーカス管理もまとめて解除）
      * @param {HTMLElement|null} dialog
      * @param {object} [options={}]
@@ -1405,6 +1480,8 @@
      */
     function closeDialogElement(dialog, options = {}) {
         if (!dialog) return;
+
+        cleanupDialogDrag(dialog);
 
         const stack = getDialogStack();
         if (stack) {
@@ -1436,6 +1513,7 @@
      */
     function handleChatDialogClosed(dialog) {
         if (!dialog) return;
+        cleanupDialogDrag(dialog);
         resultGate.noteClosed(dialog.dataset.requestId || dialog.dataset.imageSrc);
     }
 
@@ -1766,11 +1844,26 @@
         const header = document.createElement('div');
         header.className = 'gemini-dialog-header';
 
+        const headerMain = document.createElement('div');
+        headerMain.className = 'gemini-dialog-header-main';
+
+        let moveButton = null;
+        if (dialogDrag) {
+            moveButton = document.createElement('button');
+            moveButton.type = 'button';
+            moveButton.className = 'gemini-drag-handle';
+            moveButton.setAttribute('aria-label', 'ダイアログの位置を移動（クリックまたはEnter/Spaceで四隅を切替、矢印キーで微調整）');
+            moveButton.title = 'ドラッグで移動 / クリックで四隅を切替 / 矢印キーで微調整';
+            moveButton.innerHTML = `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="5.5" cy="3.5" r="1.25"/><circle cx="10.5" cy="3.5" r="1.25"/><circle cx="5.5" cy="8" r="1.25"/><circle cx="10.5" cy="8" r="1.25"/><circle cx="5.5" cy="12.5" r="1.25"/><circle cx="10.5" cy="12.5" r="1.25"/></svg>`;
+            headerMain.appendChild(moveButton);
+        }
+
         const title = document.createElement('h3');
         title.id = 'gemini-alt-dialog-title';
         title.className = 'gemini-dialog-title';
         title.textContent = 'Altテキスト生成チャット' + (modelLabel ? ` (${modelLabel})` : '');
-        header.appendChild(title);
+        headerMain.appendChild(title);
+        header.appendChild(headerMain);
 
         // 閉じるボタン
         const closeButton = document.createElement('button');
@@ -1927,6 +2020,23 @@
         getShadowRoot().appendChild(dialog);
 
         addMessageToChat(initialAltText, 'ai', applyAltTextToImage);
+
+        if (dialogDrag && moveButton) {
+            const rootFontSize = typeof getComputedStyle === 'function' && document.documentElement
+                ? Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
+                : NaN;
+            const cornerMarginPx = Number.isFinite(rootFontSize) && rootFontSize > 0
+                ? Math.round(rootFontSize * 1.25)
+                : 20;
+            dialog._dragCleanup = dialogDrag.attachDialogDrag({
+                dialog,
+                handle: header,
+                moveButton,
+                positionStore: chatDialogPositionStore,
+                announce: announceStatus,
+                marginPx: cornerMarginPx
+            });
+        }
 
         // 初期フォーカスは AI メッセージの Alt適用ボタン（または入力欄）
         const firstApplyBtn = dialog.querySelector('.gemini-icon-btn.is-apply');

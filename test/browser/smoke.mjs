@@ -1507,6 +1507,254 @@ try {
   );
   results.steps.emptyHistoryRegenerationSucceeded = emptyHistoryAlt === 'Empty history regen result';
   await pageClient.evaluate(`(() => { const r = ${shadow}; r.querySelector('#gemini-alt-dialog .gemini-close-btn')?.click(); return true; })()`);
+  await waitFor(
+    () => pageClient.evaluate(`(() => { const r = ${shadow}; return !r.getElementById('gemini-alt-dialog'); })()`),
+    { label: 'alt dialog closed before drag scenario' }
+  );
+
+  // --- #2: 生成結果ダイアログのドラッグ移動・クランプ・四隅循環・キーボード移動・Escapeキャンセル・位置引き継ぎ ---
+  const sendDragAltResult = (altText, requestId) => swClient.evaluate(`
+    chrome.tabs.sendMessage(${tabId}, {
+      action: 'updateAltText',
+      imageUrl: ${JSON.stringify(imageUrl)},
+      targetElementId: 'target',
+      requestId: ${JSON.stringify(requestId)},
+      altText: ${JSON.stringify(altText)},
+      aiProvider: 'Gemini'
+    }).then(() => true)
+  `, { awaitPromise: true });
+
+  const getDialogMetrics = () => pageClient.evaluate(`(() => {
+    const r = ${shadow};
+    const dialog = r && r.getElementById('gemini-alt-dialog');
+    if (!dialog) return null;
+    const rect = dialog.getBoundingClientRect();
+    const header = dialog.querySelector('.gemini-dialog-header');
+    const title = dialog.querySelector('.gemini-dialog-title');
+    const handleBtn = dialog.querySelector('.gemini-drag-handle');
+    const titleRect = title ? title.getBoundingClientRect() : header.getBoundingClientRect();
+    return {
+      left: Math.round(rect.left),
+      top: Math.round(rect.top),
+      right: Math.round(rect.right),
+      bottom: Math.round(rect.bottom),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      isDragging: dialog.classList.contains('is-dragging'),
+      hasMoveButton: Boolean(handleBtn),
+      dragStartX: Math.round(titleRect.left + titleRect.width / 2),
+      dragStartY: Math.round(titleRect.top + titleRect.height / 2)
+    };
+  })()`);
+
+  const dragDialogBy = async (deltaX, deltaY, { release = true } = {}) => {
+    const before = await getDialogMetrics();
+    const startX = before.dragStartX;
+    const startY = before.dragStartY;
+    const endX = startX + deltaX;
+    const endY = startY + deltaY;
+    await pageClient.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: startX,
+      y: startY,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1
+    });
+    await pageClient.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: endX,
+      y: endY,
+      button: 'left',
+      buttons: 1
+    });
+    if (release) {
+      await pageClient.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: endX,
+        y: endY,
+        button: 'left',
+        buttons: 0,
+        clickCount: 1
+      });
+    }
+    await sleep(60);
+    return { before, after: await getDialogMetrics(), endX, endY };
+  };
+
+  await sendDragAltResult('ドラッグ検証用の初回テキスト', 'smoke-drag-1');
+  await waitFor(
+    () => pageClient.evaluate(`(() => { const r = ${shadow}; return !!r.getElementById('gemini-alt-dialog'); })()`),
+    { label: 'alt dialog opened for drag scenario' }
+  );
+
+  // 初期フォーカスは引き続き Alt 適用ボタンにあり、移動ハンドルに奪われないこと
+  results.steps.dragInitialFocusPreserved = await waitFor(
+    () => pageClient.evaluate(`(() => {
+      const r = ${shadow};
+      const applyBtn = r && r.querySelector('#gemini-alt-dialog .gemini-icon-btn.is-apply');
+      return Boolean(applyBtn && r.activeElement === applyBtn);
+    })()`),
+    { label: 'initial focus preserved on apply button' }
+  );
+
+  // 1) ヘッダードラッグ移動 + 画面外ドラッグ時のビューポート境界クランプ
+  const movedResult = await dragDialogBy(180, 120);
+  const clampedResult = await dragDialogBy(2000, 2000);
+  results.steps.altDialogDraggedAndClamped = Boolean(
+    movedResult.after &&
+    movedResult.after.hasMoveButton === true &&
+    movedResult.after.isDragging === false &&
+    movedResult.after.left > movedResult.before.left + 100 &&
+    movedResult.after.top > movedResult.before.top + 60 &&
+    clampedResult.after.right <= clampedResult.after.viewportWidth + 1 &&
+    clampedResult.after.bottom <= clampedResult.after.viewportHeight + 1 &&
+    clampedResult.after.left >= 0 &&
+    clampedResult.after.top >= 0
+  );
+
+  // 2) 移動ハンドルボタンクリックによる四隅循環 + ライブリージョン通知（WCAG 2.2 SC 2.5.7）
+  const beforeCorner = await getDialogMetrics();
+  await pageClient.evaluate(`(() => {
+    const r = ${shadow};
+    r.querySelector('#gemini-alt-dialog .gemini-drag-handle').click();
+    return true;
+  })()`);
+  await sleep(120);
+  const afterCorner = await getDialogMetrics();
+  const cornerAnnouncement = await pageClient.evaluate(`(() => {
+    const r = ${shadow};
+    const polite = r && r.querySelector('#gemini-announcer-container [aria-live="polite"]');
+    return polite ? polite.textContent : '';
+  })()`);
+  results.steps.altDialogCornerCycleWorked = Boolean(
+    afterCorner &&
+    (Math.abs(afterCorner.left - beforeCorner.left) > 40 || Math.abs(afterCorner.top - beforeCorner.top) > 40) &&
+    cornerAnnouncement.includes('に移動しました')
+  );
+
+  // 3) 移動ハンドルボタンの矢印キー移動（WCAG 2.2 SC 2.1.1）
+  const beforeArrow = await getDialogMetrics();
+  const arrowDirection = beforeArrow.left > 100 ? 'ArrowLeft' : 'ArrowRight';
+  const arrowKeyCode = arrowDirection === 'ArrowLeft' ? 37 : 39;
+  await pageClient.evaluate(`(() => {
+    const r = ${shadow};
+    r.querySelector('#gemini-alt-dialog .gemini-drag-handle').focus();
+    return true;
+  })()`);
+  await pageClient.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: arrowDirection,
+    code: arrowDirection,
+    windowsVirtualKeyCode: arrowKeyCode
+  });
+  await pageClient.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: arrowDirection,
+    code: arrowDirection,
+    windowsVirtualKeyCode: arrowKeyCode
+  });
+  await sleep(80);
+  const afterArrow = await getDialogMetrics();
+  results.steps.altDialogKeyboardArrowMoved = Boolean(
+    afterArrow &&
+    Math.abs(afterArrow.left - beforeArrow.left) >= 20
+  );
+
+  // 4) ドラッグ中 Escape はダイアログを閉じず開始位置へ戻し、ドロップ後 Escape で閉じる
+  const escDrag = await dragDialogBy(120, -60, { release: false });
+  await pageClient.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27
+  });
+  await pageClient.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27
+  });
+  await sleep(80);
+  const afterEscMidDrag = await getDialogMetrics();
+  await pageClient.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: escDrag.endX,
+    y: escDrag.endY,
+    button: 'left',
+    buttons: 0,
+    clickCount: 1
+  });
+  await sleep(60);
+
+  await pageClient.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27
+  });
+  await pageClient.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27
+  });
+  const closedAfterPostDropEsc = await waitFor(
+    () => pageClient.evaluate(`(() => { const r = ${shadow}; return !r.getElementById('gemini-alt-dialog'); })()`),
+    { label: 'alt dialog closed on Escape after drag cancel' }
+  );
+  results.steps.altDialogEscapeCancelsDragOnly = Boolean(
+    escDrag.after &&
+    escDrag.after.isDragging === true &&
+    (Math.abs(escDrag.after.left - escDrag.before.left) > 20 || Math.abs(escDrag.after.top - escDrag.before.top) > 20) &&
+    afterEscMidDrag &&
+    afterEscMidDrag.isDragging === false &&
+    Math.abs(afterEscMidDrag.left - escDrag.before.left) <= 2 &&
+    Math.abs(afterEscMidDrag.top - escDrag.before.top) <= 2 &&
+    closedAfterPostDropEsc === true
+  );
+
+  // 5) 同一ページ内での次回再表示時の位置引き継ぎ + チャット追記伸長時の自動再クランプ
+  await sendDragAltResult('位置引き継ぎ確認テキスト', 'smoke-drag-2');
+  await waitFor(
+    () => pageClient.evaluate(`(() => { const r = ${shadow}; return !!r.getElementById('gemini-alt-dialog'); })()`),
+    { label: 'alt dialog reopened to check memorized position' }
+  );
+  await sleep(60);
+  const reopenedMetrics = await getDialogMetrics();
+  results.steps.altDialogPositionPersistedInPage = Boolean(
+    reopenedMetrics &&
+    Math.abs(reopenedMetrics.left - afterEscMidDrag.left) <= 2 &&
+    Math.abs(reopenedMetrics.top - afterEscMidDrag.top) <= 2
+  );
+
+  // 画面下端へドラッグしたあとに長文メッセージを追記して高さが増えたとき、画面内に押し戻されること
+  await dragDialogBy(0, 2000);
+  const atBottomBeforeGrowth = await getDialogMetrics();
+  const tallText = Array.from({ length: 10 }, (_, i) => `再生成による長文テスト行 ${i + 1}: ダイアログ縦方向伸長時のクランプ確認`).join('\n');
+  await sendDragAltResult(tallText, 'smoke-drag-2');
+  await waitFor(
+    () => pageClient.evaluate(`(() => {
+      const r = ${shadow};
+      const dialog = r && r.getElementById('gemini-alt-dialog');
+      const areas = dialog ? dialog.querySelectorAll('.chat-bubble-ai textarea') : [];
+      return areas.length >= 2;
+    })()`),
+    { label: 'tall regeneration bubble appended' }
+  );
+  await sleep(120);
+  const afterGrowthMetrics = await getDialogMetrics();
+  results.steps.altDialogReclampedOnChatGrowth = Boolean(
+    atBottomBeforeGrowth &&
+    afterGrowthMetrics &&
+    afterGrowthMetrics.height > atBottomBeforeGrowth.height &&
+    afterGrowthMetrics.top < atBottomBeforeGrowth.top &&
+    afterGrowthMetrics.bottom <= afterGrowthMetrics.viewportHeight + 1
+  );
+
+  await pageClient.evaluate(`(() => { const r = ${shadow}; r.querySelector('#gemini-alt-dialog .gemini-close-btn')?.click(); return true; })()`);
 
   results.steps.totalGeminiCalls = await swClient.evaluate('globalThis.__smoke.geminiCalls');
 
@@ -1611,6 +1859,27 @@ try {
   }
   if (results.steps.emptyHistoryRegenerationSucceeded !== true) {
     results.errors.push('regeneration with empty history fell back to initial instruction dialog or failed');
+  }
+  if (results.steps.dragInitialFocusPreserved !== true) {
+    results.errors.push('initial focus was not preserved on apply button after adding drag handle');
+  }
+  if (results.steps.altDialogDraggedAndClamped !== true) {
+    results.errors.push('alt dialog header drag did not move dialog or clamp within viewport');
+  }
+  if (results.steps.altDialogCornerCycleWorked !== true) {
+    results.errors.push('move handle click did not cycle alt dialog corner with live-region announcement');
+  }
+  if (results.steps.altDialogKeyboardArrowMoved !== true) {
+    results.errors.push('arrow keys on move handle did not move alt dialog');
+  }
+  if (results.steps.altDialogEscapeCancelsDragOnly !== true) {
+    results.errors.push('Escape during drag did not revert position without closing, or post-drop Escape did not close');
+  }
+  if (results.steps.altDialogPositionPersistedInPage !== true) {
+    results.errors.push('alt dialog did not preserve memorized position on reopen within same page');
+  }
+  if (results.steps.altDialogReclampedOnChatGrowth !== true) {
+    results.errors.push('alt dialog was not auto-reclamped inside viewport after chat height growth');
   }
   if (results.steps.iframeInstructionDialog !== true) {
     results.errors.push('iframe image did not show the instruction dialog');

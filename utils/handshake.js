@@ -22,6 +22,7 @@ const CONTENT_SCRIPT_FILES = Object.freeze([
     'utils/message-contract.js',
     'utils/message-router.js',
     'utils/dialog-lifecycle.js',
+    'utils/dialog-drag.js',
     'utils/image-correlation.js',
     'utils/input-history.js',
     'utils/error-presentation.js',
