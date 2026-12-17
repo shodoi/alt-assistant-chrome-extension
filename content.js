@@ -2030,7 +2030,7 @@
                 : 20;
             dialog._dragCleanup = dialogDrag.attachDialogDrag({
                 dialog,
-                handle: header,
+                dragArea: header,
                 moveButton,
                 positionStore: chatDialogPositionStore,
                 announce: announceStatus,

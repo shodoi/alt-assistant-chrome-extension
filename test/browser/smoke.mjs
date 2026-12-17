@@ -1533,6 +1533,7 @@ try {
     const title = dialog.querySelector('.gemini-dialog-title');
     const handleBtn = dialog.querySelector('.gemini-drag-handle');
     const titleRect = title ? title.getBoundingClientRect() : header.getBoundingClientRect();
+    const handleRect = handleBtn ? handleBtn.getBoundingClientRect() : null;
     return {
       left: Math.round(rect.left),
       top: Math.round(rect.top),
@@ -1540,19 +1541,36 @@ try {
       bottom: Math.round(rect.bottom),
       width: Math.round(rect.width),
       height: Math.round(rect.height),
-      viewportWidth: window.innerWidth,
-      viewportHeight: window.innerHeight,
+      viewportWidth: document.documentElement.clientWidth || window.innerWidth,
+      viewportHeight: document.documentElement.clientHeight || window.innerHeight,
       isDragging: dialog.classList.contains('is-dragging'),
       hasMoveButton: Boolean(handleBtn),
       dragStartX: Math.round(titleRect.left + titleRect.width / 2),
-      dragStartY: Math.round(titleRect.top + titleRect.height / 2)
+      dragStartY: Math.round(titleRect.top + titleRect.height / 2),
+      moveButtonX: handleRect ? Math.round(handleRect.left + handleRect.width / 2) : null,
+      moveButtonY: handleRect ? Math.round(handleRect.top + handleRect.height / 2) : null
     };
   })()`);
 
-  const dragDialogBy = async (deltaX, deltaY, { release = true } = {}) => {
+  const dispatchKey = async (key, keyCode) => {
+    await pageClient.send('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key,
+      code: key,
+      windowsVirtualKeyCode: keyCode
+    });
+    await pageClient.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key,
+      code: key,
+      windowsVirtualKeyCode: keyCode
+    });
+  };
+
+  const dragDialogBy = async (deltaX, deltaY, { release = true, fromMoveButton = false } = {}) => {
     const before = await getDialogMetrics();
-    const startX = before.dragStartX;
-    const startY = before.dragStartY;
+    const startX = fromMoveButton ? before.moveButtonX : before.dragStartX;
+    const startY = fromMoveButton ? before.moveButtonY : before.dragStartY;
     const endX = startX + deltaX;
     const endY = startY + deltaY;
     await pageClient.send('Input.dispatchMouseEvent', {
@@ -1600,9 +1618,11 @@ try {
     { label: 'initial focus preserved on apply button' }
   );
 
-  // 1) ヘッダードラッグ移動 + 画面外ドラッグ時のビューポート境界クランプ
+  // 1) ヘッダードラッグ移動 + 画面外ドラッグ時のビューポート境界クランプ + 移動後もバックドロップが背後クリックを遮断
   const movedResult = await dragDialogBy(180, 120);
   const clampedResult = await dragDialogBy(2000, 2000);
+  const clicksBeforeDraggedBackdropCheck = await pageClient.evaluate('window.__pageButtonClicks');
+  const clicksAfterDraggedBackdropCheck = await clickPageButton();
   results.steps.altDialogDraggedAndClamped = Boolean(
     movedResult.after &&
     movedResult.after.hasMoveButton === true &&
@@ -1612,16 +1632,28 @@ try {
     clampedResult.after.right <= clampedResult.after.viewportWidth + 1 &&
     clampedResult.after.bottom <= clampedResult.after.viewportHeight + 1 &&
     clampedResult.after.left >= 0 &&
-    clampedResult.after.top >= 0
+    clampedResult.after.top >= 0 &&
+    clicksAfterDraggedBackdropCheck === clicksBeforeDraggedBackdropCheck
   );
 
-  // 2) 移動ハンドルボタンクリックによる四隅循環 + ライブリージョン通知（WCAG 2.2 SC 2.5.7）
+  // 2) 移動ハンドルボタンの実ポインタクリックによる四隅循環 + ライブリージョン通知（WCAG 2.2 SC 2.5.7）
   const beforeCorner = await getDialogMetrics();
-  await pageClient.evaluate(`(() => {
-    const r = ${shadow};
-    r.querySelector('#gemini-alt-dialog .gemini-drag-handle').click();
-    return true;
-  })()`);
+  await pageClient.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: beforeCorner.moveButtonX,
+    y: beforeCorner.moveButtonY,
+    button: 'left',
+    buttons: 1,
+    clickCount: 1
+  });
+  await pageClient.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: beforeCorner.moveButtonX,
+    y: beforeCorner.moveButtonY,
+    button: 'left',
+    buttons: 0,
+    clickCount: 1
+  });
   await sleep(120);
   const afterCorner = await getDialogMetrics();
   const cornerAnnouncement = await pageClient.evaluate(`(() => {
@@ -1644,18 +1676,7 @@ try {
     r.querySelector('#gemini-alt-dialog .gemini-drag-handle').focus();
     return true;
   })()`);
-  await pageClient.send('Input.dispatchKeyEvent', {
-    type: 'keyDown',
-    key: arrowDirection,
-    code: arrowDirection,
-    windowsVirtualKeyCode: arrowKeyCode
-  });
-  await pageClient.send('Input.dispatchKeyEvent', {
-    type: 'keyUp',
-    key: arrowDirection,
-    code: arrowDirection,
-    windowsVirtualKeyCode: arrowKeyCode
-  });
+  await dispatchKey(arrowDirection, arrowKeyCode);
   await sleep(80);
   const afterArrow = await getDialogMetrics();
   results.steps.altDialogKeyboardArrowMoved = Boolean(
@@ -1663,20 +1684,9 @@ try {
     Math.abs(afterArrow.left - beforeArrow.left) >= 20
   );
 
-  // 4) ドラッグ中 Escape はダイアログを閉じず開始位置へ戻し、ドロップ後 Escape で閉じる
+  // 4) ドラッグ中 Escape はダイアログを閉じず開始位置へ戻し、通常ドロップ後の Escape で閉じる
   const escDrag = await dragDialogBy(120, -60, { release: false });
-  await pageClient.send('Input.dispatchKeyEvent', {
-    type: 'keyDown',
-    key: 'Escape',
-    code: 'Escape',
-    windowsVirtualKeyCode: 27
-  });
-  await pageClient.send('Input.dispatchKeyEvent', {
-    type: 'keyUp',
-    key: 'Escape',
-    code: 'Escape',
-    windowsVirtualKeyCode: 27
-  });
+  await dispatchKey('Escape', 27);
   await sleep(80);
   const afterEscMidDrag = await getDialogMetrics();
   await pageClient.send('Input.dispatchMouseEvent', {
@@ -1689,21 +1699,12 @@ try {
   });
   await sleep(60);
 
-  await pageClient.send('Input.dispatchKeyEvent', {
-    type: 'keyDown',
-    key: 'Escape',
-    code: 'Escape',
-    windowsVirtualKeyCode: 27
-  });
-  await pageClient.send('Input.dispatchKeyEvent', {
-    type: 'keyUp',
-    key: 'Escape',
-    code: 'Escape',
-    windowsVirtualKeyCode: 27
-  });
+  // 通常ドラッグ＆ドロップを 1 回完了した直後の Escape で確実に閉じること
+  const normalDropDrag = await dragDialogBy(40, -20, { fromMoveButton: true });
+  await dispatchKey('Escape', 27);
   const closedAfterPostDropEsc = await waitFor(
     () => pageClient.evaluate(`(() => { const r = ${shadow}; return !r.getElementById('gemini-alt-dialog'); })()`),
-    { label: 'alt dialog closed on Escape after drag cancel' }
+    { label: 'alt dialog closed on Escape after normal drag drop' }
   );
   results.steps.altDialogEscapeCancelsDragOnly = Boolean(
     escDrag.after &&
@@ -1713,6 +1714,8 @@ try {
     afterEscMidDrag.isDragging === false &&
     Math.abs(afterEscMidDrag.left - escDrag.before.left) <= 2 &&
     Math.abs(afterEscMidDrag.top - escDrag.before.top) <= 2 &&
+    normalDropDrag.after &&
+    Math.abs(normalDropDrag.after.left - (afterEscMidDrag.left + 40)) <= 4 &&
     closedAfterPostDropEsc === true
   );
 
@@ -1726,8 +1729,8 @@ try {
   const reopenedMetrics = await getDialogMetrics();
   results.steps.altDialogPositionPersistedInPage = Boolean(
     reopenedMetrics &&
-    Math.abs(reopenedMetrics.left - afterEscMidDrag.left) <= 2 &&
-    Math.abs(reopenedMetrics.top - afterEscMidDrag.top) <= 2
+    Math.abs(reopenedMetrics.left - normalDropDrag.after.left) <= 2 &&
+    Math.abs(reopenedMetrics.top - normalDropDrag.after.top) <= 2
   );
 
   // 画面下端へドラッグしたあとに長文メッセージを追記して高さが増えたとき、画面内に押し戻されること
