@@ -9,10 +9,10 @@ const { BACKGROUND_ACTIONS } = AltAssistantMessageContract;
 
 // --- 定数定義 (Constants) ---
 /** 使用するGeminiモデルID（高速かつ高性能な最新モデル） */
-const GEMINI_MODEL_ID = 'gemini-4-hydrogen';
+const GEMINI_MODEL_ID = 'gemini-helium';
 
 /** UI表示用のモデルラベル */
-const GEMINI_MODEL_LABEL = 'Gemini 4 Hydrogen';
+const GEMINI_MODEL_LABEL = 'Gemini Helium';
 
 /** Gemini API送信用の画像長辺の最大ピクセル数（認識精度と通信速度・トークン効率のトレードオフ最適値） */
 const MAX_IMAGE_DIMENSION = 1536;
@@ -143,7 +143,7 @@ function runGenerationProcess(...args) {
 }
 
 /**
- * 単一モデル（Gemini 4 Hydrogen）を用いてAltテキストを生成する
+ * 単一モデル（Gemini Helium）を用いてAltテキストを生成する
  * 
  * 指数バックオフ＋ジッターによる 429 レート制限の自動再試行を行い、
  * 進捗は onProgress コールバックで呼び出し元（Generation Flow）へ渡す。
@@ -172,7 +172,7 @@ async function generateAltText({
         // 画像を一度だけ取得・最適化（SVGラスタライズ・CORSフォールバック・Regenerationキャッシュ再利用対応）
         const preparedImage = await prepareOptimizedImage(imageUrl, tabId, frameId, targetElementId, requestId);
 
-        // UIに「Gemini 4 Hydrogen で生成中...」と通知
+        // UIに「Gemini Helium で生成中...」と通知
         onProgress({ statusText: `${GEMINI_MODEL_LABEL} で生成中...` });
 
         console.log(`Generating alt text with ${GEMINI_MODEL_ID}...`);

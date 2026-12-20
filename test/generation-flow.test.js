@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const { createGenerationFlow } = require('../utils/generation-flow.js');
 const { classifyApiError } = require('../utils/retry.js');
 
-const MODEL_LABEL = 'Gemini 4 Hydrogen';
+const MODEL_LABEL = 'Gemini Helium';
 const DEFAULT_INSTRUCTION = { prompt: 'この画像を説明してください' };
 
 /**

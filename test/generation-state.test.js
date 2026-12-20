@@ -102,20 +102,20 @@ describe('シームS2: エラー表示のモデル名 (buildModelAwareErrorMessa
     it('モデル名がメッセージに含まれていなければ使用モデルとして付与すること', () => {
         const message = buildModelAwareErrorMessage(
             'Gemini API の利用制限に達しました。',
-            'Gemini 4 Hydrogen'
+            'Gemini Helium'
         );
 
         assert.equal(
             message,
-            'Gemini API の利用制限に達しました。（使用モデル: Gemini 4 Hydrogen）'
+            'Gemini API の利用制限に達しました。（使用モデル: Gemini Helium）'
         );
     });
 
     it('すでにモデル名を含むメッセージには重複付与しないこと', () => {
-        const original = 'Gemini 4 Hydrogen のAPIキーが無効です。';
+        const original = 'Gemini Helium のAPIキーが無効です。';
 
         assert.equal(
-            buildModelAwareErrorMessage(original, 'Gemini 4 Hydrogen'),
+            buildModelAwareErrorMessage(original, 'Gemini Helium'),
             original
         );
     });
@@ -129,15 +129,15 @@ describe('シームS2: エラー表示のモデル名 (buildModelAwareErrorMessa
 
     it('メッセージが空の場合はモデル名だけの案内を返すこと', () => {
         assert.equal(
-            buildModelAwareErrorMessage('', 'Gemini 4 Hydrogen'),
-            '（使用モデル: Gemini 4 Hydrogen）'
+            buildModelAwareErrorMessage('', 'Gemini Helium'),
+            '（使用モデル: Gemini Helium）'
         );
     });
 
     it('前後の空白を正規化すること', () => {
         assert.equal(
-            buildModelAwareErrorMessage('  エラーです  ', '  Gemini 4 Hydrogen  '),
-            'エラーです（使用モデル: Gemini 4 Hydrogen）'
+            buildModelAwareErrorMessage('  エラーです  ', '  Gemini Helium  '),
+            'エラーです（使用モデル: Gemini Helium）'
         );
     });
 });

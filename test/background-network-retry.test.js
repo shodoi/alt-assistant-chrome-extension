@@ -95,7 +95,7 @@ describe('シームE: Service Worker のネットワークタイムアウト・�
         assert.ok(warnCalls.length > 0);
 
         const errorMsg = assertErrorSent(sentMessages, 'SERVER_ERROR', /サーバー|一時的/);
-        assert.equal(errorMsg.message.modelLabel, 'Gemini 4 Hydrogen');
+        assert.equal(errorMsg.message.modelLabel, 'Gemini Helium');
     });
 
     it('Gemini API で 401 / 403 が返った場合は再試行せず即時失敗すること', async () => {
@@ -144,7 +144,7 @@ describe('シームE: Service Worker のネットワークタイムアウト・�
             assert.equal(geminiCalls, 1, `${mode}: タイムアウト時は重複待機せず即座に失敗復帰すること`);
             assert.equal(errorCalls.length, 0);
             const errorMsg = assertErrorSent(sentMessages, 'TIMEOUT', /タイムアウト/);
-            assert.equal(errorMsg.message.modelLabel, 'Gemini 4 Hydrogen');
+            assert.equal(errorMsg.message.modelLabel, 'Gemini Helium');
         }
     });
 
