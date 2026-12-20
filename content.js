@@ -2143,6 +2143,12 @@
 
         chatHistory.appendChild(wrapper);
         chatHistory.scrollTop = chatHistory.scrollHeight;
+
+        // ResizeObserver の配信遅延や未発火環境でも、メッセージ追記直後に画面内へ即時再クランプする
+        const dialog = getGeminiElement('gemini-alt-dialog');
+        if (dialog && dialog._dragCleanup && typeof dialog._dragCleanup.reclamp === 'function') {
+            dialog._dragCleanup.reclamp();
+        }
     }
 
     /**

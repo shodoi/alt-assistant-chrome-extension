@@ -412,6 +412,27 @@ describe('DialogDrag: 同一ページ内記憶・希望座標保持・動的再�
         cleanup2();
     });
 
+    it('ResizeObserver が未発火でも cleanup.reclamp() を呼べば希望座標を保ったまま即時再クランプされること', () => {
+        const store = createPositionStore();
+        const h = createDragHarness({ viewportWidth: 1200, viewportHeight: 800, dialogWidth: 400, dialogHeight: 260, initialLeft: 20, initialTop: 20 });
+        const cleanup = h.attach({ positionStore: store, ResizeObserver: null });
+
+        // 右下端付近 (760, 520) へ配置
+        h.header.dispatch('pointerdown', { button: 0, isPrimary: true, pointerId: 1, clientX: 120, clientY: 40, target: h.header });
+        h.window.dispatch('pointermove', { pointerId: 1, clientX: 860, clientY: 540 });
+        h.window.dispatch('pointerup', { pointerId: 1, clientX: 860, clientY: 540 });
+        assert.equal(h.dialog.style.top, '520px');
+
+        // 高さ伸長後に同期 reclamp() を呼ぶ → 希望座標は 520 のまま、描画は 800 - 460 = 340px へ押し戻し
+        h.setDialogSize(400, 460);
+        cleanup.reclamp();
+        assert.equal(h.dialog.style.left, '760px');
+        assert.equal(h.dialog.style.top, '340px');
+        assert.deepEqual(store.get(), { left: 760, top: 520 });
+
+        cleanup();
+    });
+
     it('未移動ダイアログでもウィンドウ縮小ではみ出したときに自動再クランプし、希望座標ストアは未設定のまま保つこと', () => {
         const store = createPositionStore();
         const h = createDragHarness({ viewportWidth: 1000, viewportHeight: 700, dialogWidth: 400, dialogHeight: 260, initialLeft: 20, initialTop: 20 });

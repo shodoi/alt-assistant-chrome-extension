@@ -1775,30 +1775,6 @@ try {
     afterGrowthMetrics.top < atBottomBeforeGrowth.top &&
     afterGrowthMetrics.bottom <= afterGrowthMetrics.viewportHeight + 1
   );
-  if (!results.steps.altDialogReclampedOnChatGrowth) {
-    const diag = await pageClient.evaluate(`(() => {
-      const r = ${shadow};
-      const d = r && r.getElementById('gemini-alt-dialog');
-      if (!d) return { missing: true };
-      const topBeforeResize = d.style.top;
-      window.dispatchEvent(new Event('resize'));
-      const topAfterResize = d.style.top;
-      return {
-        topBeforeResize,
-        topAfterResize,
-        styleBottom: d.style.bottom,
-        styleHeight: d.style.height,
-        offsetHeight: d.offsetHeight,
-        innerHeight: window.innerHeight,
-        clientHeight: document.documentElement.clientHeight,
-        isConnected: d.isConnected,
-        hasDragCleanup: typeof d._dragCleanup === 'function',
-        hasRO: typeof ResizeObserver,
-        rectTopAfterResize: Math.round(d.getBoundingClientRect().top)
-      };
-    })()`);
-    results.steps.altDialogGrowthDebug = { before: atBottomBeforeGrowth, after: afterGrowthMetrics, diag };
-  }
 
   await pageClient.evaluate(`(() => { const r = ${shadow}; r.querySelector('#gemini-alt-dialog .gemini-close-btn')?.click(); return true; })()`);
 

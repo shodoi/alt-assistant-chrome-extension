@@ -85,7 +85,7 @@
      * @param {Function|null} [options.ResizeObserver] - ResizeObserver コンストラクタ（テスト用 DI）
      * @param {Function} [options.setTimeout] - タイマー登録関数（テスト用 DI）
      * @param {Function} [options.clearTimeout] - タイマー解除関数（テスト用 DI）
-     * @returns {Function} cleanup
+     * @returns {Function & { reclamp: () => void }} cleanup - 解除関数（reclamp() で同期再クランプ可能）
      */
     function attachDialogDrag(options = {}) {
         const { dialog, dragArea, moveButton = null } = options;
@@ -475,6 +475,7 @@
             }
         }
 
+        cleanup.reclamp = reclampPosition;
         return cleanup;
     }
 
