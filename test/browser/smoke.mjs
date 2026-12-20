@@ -1722,10 +1722,15 @@ try {
   // 5) 同一ページ内での次回再表示時の位置引き継ぎ + チャット追記伸長時の自動再クランプ
   await sendDragAltResult('位置引き継ぎ確認テキスト', 'smoke-drag-2');
   await waitFor(
-    () => pageClient.evaluate(`(() => { const r = ${shadow}; return !!r.getElementById('gemini-alt-dialog'); })()`),
-    { label: 'alt dialog reopened to check memorized position' }
+    () => pageClient.evaluate(`(() => {
+      const r = ${shadow};
+      const dialog = r && r.getElementById('gemini-alt-dialog');
+      if (!dialog) return false;
+      const t = getComputedStyle(dialog).transform;
+      return t === 'none' || t === 'matrix(1, 0, 0, 1, 0, 0)';
+    })()`),
+    { label: 'alt dialog reopened and enter transition settled' }
   );
-  await sleep(60);
   const reopenedMetrics = await getDialogMetrics();
   results.steps.altDialogPositionPersistedInPage = Boolean(
     reopenedMetrics &&
@@ -1747,8 +1752,22 @@ try {
     })()`),
     { label: 'tall regeneration bubble appended' }
   );
-  await sleep(120);
-  const afterGrowthMetrics = await getDialogMetrics();
+  const afterGrowthMetrics = await waitFor(
+    async () => {
+      const m = await getDialogMetrics();
+      if (
+        atBottomBeforeGrowth &&
+        m &&
+        m.height > atBottomBeforeGrowth.height &&
+        m.top < atBottomBeforeGrowth.top &&
+        m.bottom <= m.viewportHeight + 1
+      ) {
+        return m;
+      }
+      return null;
+    },
+    { timeout: 5000, interval: 100, label: 'alt dialog reclamped after chat growth' }
+  ).catch(() => getDialogMetrics());
   results.steps.altDialogReclampedOnChatGrowth = Boolean(
     atBottomBeforeGrowth &&
     afterGrowthMetrics &&
@@ -1756,6 +1775,9 @@ try {
     afterGrowthMetrics.top < atBottomBeforeGrowth.top &&
     afterGrowthMetrics.bottom <= afterGrowthMetrics.viewportHeight + 1
   );
+  if (!results.steps.altDialogReclampedOnChatGrowth) {
+    results.steps.altDialogGrowthDebug = { before: atBottomBeforeGrowth, after: afterGrowthMetrics };
+  }
 
   await pageClient.evaluate(`(() => { const r = ${shadow}; r.querySelector('#gemini-alt-dialog .gemini-close-btn')?.click(); return true; })()`);
 
